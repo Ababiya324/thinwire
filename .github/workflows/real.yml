@@ -6,29 +6,37 @@ on:
     paths: ["thinwire/**", "bench/**", ".github/workflows/real.yml"]
 permissions:
   contents: write
-  models: read
 jobs:
   measure:
     runs-on: ubuntu-latest
+    env:
+      OPENROUTER_KEY: ${{ secrets.OPENROUTER_KEY }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - name: Run against GitHub Models
-        env:
-          THINWIRE_KEY: ${{ secrets.GITHUB_TOKEN }}
+      - name: Real model server on this machine (Ollama)
         run: |
           set -o pipefail
-          python -m bench.real --upstream https://models.github.ai/inference --path /chat/completions \
-            --model openai/gpt-4o-mini --turns 6 --pause 10 2>&1 | tee real-result.txt
-      - name: Save the result
+          curl -fsSL https://ollama.com/install.sh | sh
+          sleep 5
+          ollama pull qwen2.5:0.5b
+          python -m bench.real --upstream http://127.0.0.1:11434 --model qwen2.5:0.5b --turns 8 2>&1 | tee ollama-result.txt
+      - name: OpenRouter (runs only when the repository has an OPENROUTER_KEY secret)
+        if: always() && env.OPENROUTER_KEY != ''
+        env:
+          THINWIRE_KEY: ${{ secrets.OPENROUTER_KEY }}
+        run: |
+          set -o pipefail
+          python -m bench.real --upstream https://openrouter.ai/api --model openai/gpt-4o-mini --turns 10 2>&1 | tee openrouter-result.txt
+      - name: Save the results
         if: always()
         run: |
-          echo "commit $GITHUB_SHA" >> real-result.txt
+          echo "commit $GITHUB_SHA" > commit.txt
           git config user.name "github-actions"
           git config user.email "github-actions@github.com"
           git switch --orphan bench-results
-          git add -f real-result.txt
-          git commit -m "real provider result for $GITHUB_SHA"
+          git add -f commit.txt *-result.txt
+          git commit -m "real provider results for $GITHUB_SHA"
           git push -f origin bench-results
