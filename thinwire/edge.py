@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from .link import Link
 from .wire import FORWARD, canon, encode_request, fill_text, rebuild, split_text, unpacker
 
-KEEP = 8
+KEEP = 32         # accepted requests remembered as possible bases (two per conversation in parallel)
 
 
 class Edge:

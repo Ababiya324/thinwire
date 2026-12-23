@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 from .wire import (FORWARD, canon, decode_request, frame, packer, recv, request_sid, split_text,
                    unvarint, varint)
 
-KEEP = 8          # accepted requests remembered per session
+KEEP = 32         # accepted requests remembered per session (two per conversation in parallel)
 JOB_TTL = 600     # seconds a finished answer stays available for resume
 FIRST_WAIT = 0.25     # seconds the `A` frame waits for the first events, to share one write with them
 RESUME_WRITE = 128    # bytes in the first write after a resume, each later write may be twice as big
