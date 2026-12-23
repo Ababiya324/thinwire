@@ -1,4 +1,5 @@
-"""A fake provider that streams chunks in the OpenAI chat completion format."""
+"""A fake provider. It streams chunks in the OpenAI chat completion format,
+or Anthropic Messages events when the request path is /v1/messages."""
 import hashlib
 import json
 import random
@@ -17,6 +18,7 @@ class Mock(ThreadingHTTPServer):
     def __init__(self, tokens=120, style="openai"):
         self.style = style
         self.gens = 0
+        self.seen = {}      # headers of the last request
         self.tokens = tokens
         self.glock = threading.Lock()
         super().__init__(("127.0.0.1", 0), Handler)
@@ -31,6 +33,9 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         except (TypeError, ValueError, OSError):
             return
+        self.server.seen = dict(self.headers.items())
+        if self.path.startswith("/v1/messages"):
+            return self.anthropic(body)
         with self.server.glock:
             self.server.gens += 1
         seed = hashlib.sha256(json.dumps(body["messages"], sort_keys=True).encode()).hexdigest()
@@ -68,3 +73,60 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(b"data: [DONE]\n\n")
         except (BrokenPipeError, ConnectionResetError):
             pass
+
+    def anthropic(self, body):
+        """Answer like the Anthropic Messages API: a text block, then a tool call."""
+        if not self.headers.get("x-api-key") or not self.headers.get("anthropic-version"):
+            return self.send_json(401, {"type": "error", "error": {
+                "type": "authentication_error", "message": "x-api-key and anthropic-version are required"}})
+        with self.server.glock:
+            self.server.gens += 1
+        seed = hashlib.sha256(json.dumps(body["messages"], sort_keys=True).encode()).hexdigest()
+        rng = random.Random(seed)
+        words = [" " + rng.choice(WORDS) for _ in range(self.server.tokens)]
+        tool = {"type": "tool_use", "id": "toolu_01" + seed[:22], "name": "read_file"}
+        arg = '{"path": "src/mod_%d/file_%d.py", "limit": %d}' % (
+            rng.randint(1, 40), rng.randint(1, 400), rng.randint(1, 90))
+        message = {"id": "msg_01" + seed[22:46], "type": "message", "role": "assistant", "content": [],
+                   "model": "claude-sonnet-4-5-20250929", "stop_reason": None, "stop_sequence": None,
+                   "usage": {"input_tokens": len(json.dumps(body)) // 4, "output_tokens": 1}}
+        usage = {"output_tokens": self.server.tokens + 24}
+        if not body.get("stream"):
+            message.update(stop_reason="tool_use", usage=dict(message["usage"], **usage), content=[
+                {"type": "text", "text": "".join(words)}, dict(tool, input=json.loads(arg))])
+            return self.send_json(200, message)
+
+        def event(name, **fields):
+            data = json.dumps(dict(type=name, **fields), separators=(",", ":"))
+            self.wfile.write(("event: %s\ndata: %s\n\n" % (name, data)).encode())
+
+        def block(index, start, kind, key, pieces):
+            event("content_block_start", index=index, content_block=start)
+            for i, piece in enumerate(pieces):
+                if index == 0 and i == 1:
+                    event("ping")
+                event("content_block_delta", index=index, delta={"type": kind, key: piece})
+                self.wfile.flush()
+                time.sleep(0.001)
+            event("content_block_stop", index=index)
+
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            event("message_start", message=message)
+            block(0, {"type": "text", "text": ""}, "text_delta", "text", words)
+            block(1, dict(tool, input={}), "input_json_delta", "partial_json",
+                  [""] + [arg[i:i + 9] for i in range(0, len(arg), 9)])
+            event("message_delta", delta={"stop_reason": "tool_use", "stop_sequence": None}, usage=usage)
+            event("message_stop")
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def send_json(self, status, obj):
+        data = json.dumps(obj).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)

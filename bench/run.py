@@ -23,6 +23,12 @@ TOOLS = [{"type": "function", "function": {
     for name in ("read_file", "search_code", "list_dir", "run_tests", "write_file", "git_diff")]
 
 
+CLAUDE_HEADERS = {"x-api-key": "sk-ant-test-0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN",
+                  "anthropic-version": "2023-06-01", "anthropic-beta": "prompt-caching-2024-07-31"}
+CLAUDE_TOOLS = [{"name": t["function"]["name"], "description": t["function"]["description"],
+                 "input_schema": t["function"]["parameters"]} for t in TOOLS]
+
+
 class Incomplete(Exception):
     pass
 
@@ -66,7 +72,39 @@ def chat(port, messages):
     return text, len(body)
 
 
-def session(port, max_tries=1):
+def chat_anthropic(port, messages):
+    """The same turn in the Anthropic Messages format. The reply is the text and the tool input."""
+    body = json.dumps({"model": "claude-sonnet-4-5", "stream": True, "max_tokens": 1024,
+                       "system": messages[0]["content"], "tools": CLAUDE_TOOLS,
+                       "messages": messages[1:]}).encode()
+    text, done = "", False
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+        conn.request("POST", "/v1/messages", body, dict(CLAUDE_HEADERS, **{"Content-Type": "application/json"}))
+        resp = conn.getresponse()
+        if resp.status != 200:
+            raise Incomplete
+        name = None
+        for line in resp:
+            line = line.strip()
+            if line.startswith(b"event:"):
+                name = line[6:].strip().decode()
+            elif line.startswith(b"data:"):
+                d = json.loads(line[5:])
+                if d["type"] == "error" or d["type"] != name:
+                    raise Incomplete
+                if d["type"] == "content_block_delta":
+                    text += d["delta"].get("text") or d["delta"].get("partial_json") or ""
+                done = d["type"] == "message_stop"
+        conn.close()
+    except (OSError, http.client.HTTPException, ValueError):
+        raise Incomplete
+    if not done:
+        raise Incomplete
+    return text, len(body)
+
+
+def session(port, max_tries=1, chat=chat):
     rng = random.Random(7)
     messages = [{"role": "system", "content": "You are a coding agent. " + "Follow the rules. " * 80},
                 {"role": "user", "content": "Find and fix the failing test in this repository."}]
@@ -104,8 +142,8 @@ def run(mode, mean_cut=None, max_tries=1, up_rate=None, down_rate=None, style="o
         link = BadLink(relay_port, mean_cut, up_rate=up_rate, down_rate=down_rate)
         port = spawn(edge.make_server("127.0.0.1", 0, "127.0.0.1", link.port))
     t0 = time.time()
-    replies, tries, raw, gz = session(port, max_tries)
-    return dict(secs=time.time() - t0, replies=replies, tries=tries, up=link.up, down=link.down, cuts=link.cuts,
+    replies, tries, raw, gz = session(port, max_tries, chat_anthropic if style == "anthropic" else chat)
+    return dict(seen=mock.seen, secs=time.time() - t0, replies=replies, tries=tries, up=link.up, down=link.down, cuts=link.cuts,
                 gens=mock.gens, gz=gz, raw=raw)
 
 
@@ -134,6 +172,20 @@ def main():
     print("Uplink reduction against the gzip case: %.1fx" % (d["gz"] / t["up"]))
 
 
+def anthropic():
+    """The same session in the Anthropic Messages format."""
+    d = run("direct", style="anthropic")
+    t = run("thinwire", style="anthropic")
+    c = run("thinwire", 3000, style="anthropic")
+    assert t["replies"] == d["replies"] == c["replies"], "thinwire changed the answers"
+    assert c["gens"] == TURNS, "thinwire made the model generate again"
+    for name, r in (("Clean link, direct", d), ("Clean link, thinwire", t), ("Cut about every 3 KB, thinwire", c)):
+        print("%-34s uplink %9d B  downlink %9d B  cuts %3d  generations %d" % (
+            name, r["up"], r["down"], r["cuts"], r["gens"]))
+    print("Uplink reduction: %.1fx. Downlink reduction: %.1fx. Total: %.1fx" % (
+        d["up"] / t["up"], d["down"] / t["down"], (d["up"] + d["down"]) / (t["up"] + t["down"])))
+
+
 def slow():
     """The same session on a 2G (EDGE) class link: 60 kbit/s up, 120 kbit/s down."""
     for mode in ("thinwire", "direct"):
@@ -143,4 +195,4 @@ def slow():
 
 
 if __name__ == "__main__":
-    slow() if sys.argv[1:] == ["slow"] else main()
+    {"slow": slow, "anthropic": anthropic}.get("".join(sys.argv[1:]), main)()
