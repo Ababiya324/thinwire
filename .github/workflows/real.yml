@@ -21,7 +21,7 @@ jobs:
           set -o pipefail
           {
             curl -fsSL https://ollama.com/install.sh | sh > install.log 2>&1 || tail -5 install.log
-            sleep 5
+            for i in $(seq 1 30); do ollama list > /dev/null 2>&1 && break; [ "$i" = 5 ] && (nohup ollama serve > serve.log 2>&1 &); sleep 2; done
             ollama pull qwen2.5:0.5b 2>&1 | tail -2
             python -m bench.real --upstream http://127.0.0.1:11434 --model qwen2.5:0.5b --turns 8
           } 2>&1 | tee ollama-result.txt
