@@ -134,7 +134,7 @@ Every frame is `kind (1 byte)`, `length (varint)`, `payload`.
 - Eloquent (arXiv 2401.12961) reduces stalls from packet loss in token streaming.
 - I found no project that codes agent requests as deltas, or that joins delta requests, a compact stream and resume in one drop-in proxy for metered links. This comes from a short search on 23 December 2026. Please tell me if you know one.
 
-## Limits of version 0.1.1
+## Limits of version 0.2.0
 
 - OpenAI chat completion requests (`/v1/chat/completions`) and Anthropic Messages requests (`/v1/messages`) only. No Responses API format yet.
 - The Anthropic format is tested against the fake provider only, not against the real Claude API.
