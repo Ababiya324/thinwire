@@ -1,4 +1,5 @@
-"""Edge: runs on the user's device and looks like an OpenAI-compatible API on localhost."""
+"""Edge: runs on the user's device and looks like the provider's API on localhost.
+It accepts the OpenAI chat completions format and the Anthropic Messages format."""
 import json
 import os
 import ssl
@@ -9,7 +10,7 @@ from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .link import Link
-from .wire import canon, encode_request, fill_text, rebuild, split_text
+from .wire import FORWARD, canon, encode_request, fill_text, rebuild, split_text, unpacker
 
 KEEP = 8
 
@@ -54,20 +55,20 @@ class Edge:
                 while len(self.history) > KEEP:
                     self.history.popitem(last=False)
 
-    def call(self, path, body, auth):
+    def call(self, path, body, headers):
         """Yield (kind, payload) events for one request. Resumes on its own after the
         link drops. All calls share one connection to the relay."""
         rid = os.urandom(6).hex()
         messages = body["messages"]
         params = {k: v for k, v in body.items() if k != "messages"}
-        entry = {"rid": rid, "params": params, "messages": messages, "auth": auth}
+        entry = {"rid": rid, "params": params, "messages": messages, "headers": headers}
         use_base, sent, n, clean = True, False, 0, False
         deadline = time.time() + self.patience
         link, st = self.link, self.link.open()
 
         def request_frame():
             base = self.pick_base(messages) if use_base else None
-            return encode_request(rid, self.sid, path, params, messages, auth, base)
+            return encode_request(rid, self.sid, path, params, messages, headers, base)
 
         try:
             while True:
@@ -125,20 +126,35 @@ def make_handler(edge):
                 if not isinstance(body.get("messages"), list):
                     raise ValueError
             except ValueError:
-                return self.reply(400, '{"error":"thinwire supports chat completion requests only"}')
-            head, shape, started = {}, None, False
+                return self.reply(400, '{"error":"thinwire supports requests with a messages list only"}')
+            head, shape, started, unpack = {}, None, False, unpacker()
+            headers = {k: ",".join(self.headers.get_all(k)) for k in FORWARD if k in self.headers}
+            anthropic = self.path.split("?")[0].endswith("/messages")
 
             def event(obj):
+                name = obj.pop("@", None)       # the SSE event name, if the provider sent one
+                if name:
+                    self.wfile.write(b"event: " + name.encode() + b"\n")
                 self.wfile.write(b"data: " + json.dumps(obj, separators=(",", ":")).encode() + b"\n\n")
                 self.wfile.flush()
 
+            def failure(payload):
+                """An error from thinwire itself, in the format of the provider."""
+                d = json.loads(payload)
+                if anthropic:
+                    d = {"@": "error", "type": "error",
+                         "error": {"type": "api_error", "message": d["error"]}}
+                return d
+
             try:
-                for kind, payload in edge.call(self.path, body, self.headers.get("Authorization")):
+                for kind, payload in edge.call(self.path, body, headers):
                     if kind == b"R":
                         d = json.loads(zlib.decompress(payload))
                         return self.reply(d["status"], d["body"])
                     if kind == b"X" and not started:
-                        return self.reply(502, payload.decode())
+                        d = failure(payload)
+                        d.pop("@", None)
+                        return self.reply(502, json.dumps(d))
                     if not started:
                         started = True
                         self.send_response(200)
@@ -150,12 +166,12 @@ def make_handler(edge):
                     elif kind == b"T":
                         event(rebuild(head, fill_text(shape, payload.decode())))
                     elif kind == b"J":
-                        rest = json.loads(payload)
-                        shape = split_text(rest)[0]
+                        rest = json.loads(unpack(payload))
+                        shape = split_text(rest)[0] or shape
                         event(rebuild(head, rest))
                     elif kind == b"X":
-                        event(json.loads(payload))
-                    elif kind == b"E":
+                        event(failure(payload))
+                    elif kind == b"E" and not payload:
                         self.wfile.write(b"data: [DONE]\n\n")
                         self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError):

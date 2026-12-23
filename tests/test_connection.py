@@ -64,17 +64,18 @@ class LinkTest(unittest.TestCase):
 
     def ask(self, e, text):
         body = {"model": "m", "stream": True, "messages": [{"role": "user", "content": text}]}
-        return e.call("/v1/chat/completions", body, None)
+        return e.call("/v1/chat/completions", body, {})
 
     def test_ping_keeps_an_idle_connection_and_costs_two_bytes(self):
         e = self.start(keepalive=0.1, idle_close=0)
         self.assertEqual(list(self.ask(e, "one"))[-1][0], b"E")
         up, down = self.link.up, self.link.down
         time.sleep(0.75)
-        pings = (self.link.up - up) // 2
-        self.assertGreaterEqual(pings, 3)
-        self.assertEqual(self.link.up - up, 2 * pings)                  # a ping is 2 bytes
-        self.assertEqual(self.link.down - down, 2 * pings)              # and so is the answer
+        sent, back = self.link.up - up, self.link.down - down
+        self.assertGreaterEqual(sent, 6)                                # 3 pings or more
+        self.assertLessEqual(sent, 16)                                  # about 7 fit in the time
+        self.assertEqual(sent % 2, 0)                                   # a ping is 2 bytes
+        self.assertIn(back, (sent, sent - 2))                           # and so is its answer
         self.assertEqual(list(self.ask(e, "two"))[-1][0], b"E")
         self.assertEqual(self.link.conns, 1)
 

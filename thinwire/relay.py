@@ -10,7 +10,8 @@ import zlib
 from collections import OrderedDict
 from urllib.parse import urlsplit
 
-from .wire import canon, decode_request, frame, recv, request_sid, split_text, unvarint, varint
+from .wire import (FORWARD, canon, decode_request, frame, packer, recv, request_sid, split_text,
+                   unvarint, varint)
 
 KEEP = 8          # accepted requests remembered per session
 JOB_TTL = 600     # seconds a finished answer stays available for resume
@@ -72,8 +73,7 @@ class Relay:
             cls = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
             conn = cls(u.netloc, timeout=600)
             headers = {"Content-Type": "application/json"}
-            if entry["auth"]:
-                headers["Authorization"] = entry["auth"]
+            headers.update((k, v) for k, v in entry["headers"].items() if k in FORWARD)
             conn.request("POST", u.path.rstrip("/") + path, json.dumps(body).encode(), headers)
             resp = conn.getresponse()
             if resp.status != 200 or not body.get("stream"):
@@ -81,9 +81,12 @@ class Relay:
                 job.put(b"R", zlib.compress(canon({"status": resp.status, "body": text}), 9))
                 terminal = True
                 return
-            head = last_shape = None
+            head = last_shape = name = None
+            pack = packer()
             for line in resp:
                 line = line.strip()
+                if line.startswith(b"event:"):       # Anthropic names each event
+                    name = line[6:].strip().decode()
                 if not line.startswith(b"data:"):
                     continue
                 data = line[5:].strip()
@@ -92,19 +95,27 @@ class Relay:
                     terminal = True
                     break
                 chunk = json.loads(data)
-                if head is None:
-                    head = {k: v for k, v in chunk.items() if k not in ("choices", "usage")}
-                    job.put(b"H", canon(head))
+                if head is None:     # only OpenAI chunks repeat their top fields
+                    head = {k: v for k, v in chunk.items()
+                            if k not in ("choices", "usage")} if "choices" in chunk else {}
+                    if head:
+                        job.put(b"H", canon(head))
                 rest = {k: v for k, v in chunk.items() if k not in head or head[k] != v}
                 missing = [k for k in head if k not in chunk]
                 if missing:
                     rest["-"] = missing
+                if name:
+                    rest["@"], name = name, None
                 shape, text = split_text(rest)
                 if shape is not None and shape == last_shape:
                     job.put(b"T", text.encode())      # same shape as before: text only
                 else:
-                    job.put(b"J", canon(rest))
-                    last_shape = shape
+                    job.put(b"J", pack(canon(rest)))
+                    last_shape = shape or last_shape
+                if not head and chunk.get("type") in ("message_stop", "error"):
+                    job.put(b"E", b"-")               # Anthropic ends without [DONE]
+                    terminal = True
+                    break
         except Exception as e:  # report every upstream failure to the client
             job.put(b"X", canon({"error": "upstream: %s" % e}))
             terminal = True

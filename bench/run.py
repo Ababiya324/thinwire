@@ -24,6 +24,12 @@ TOOLS = [{"type": "function", "function": {
     for name in ("read_file", "search_code", "list_dir", "run_tests", "write_file", "git_diff")]
 
 
+CLAUDE_HEADERS = {"x-api-key": "sk-ant-test-0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN",
+                  "anthropic-version": "2023-06-01", "anthropic-beta": "prompt-caching-2024-07-31"}
+CLAUDE_TOOLS = [{"name": t["function"]["name"], "description": t["function"]["description"],
+                 "input_schema": t["function"]["parameters"]} for t in TOOLS]
+
+
 class Incomplete(Exception):
     pass
 
@@ -70,7 +76,42 @@ def chat(port, messages, ctx=None):
     return text, len(body)
 
 
-def session(port, max_tries=1, ctx=None, seed=7):
+def chat_anthropic(port, messages, ctx=None):
+    """The same turn in the Anthropic Messages format. The reply is the text and the tool input."""
+    body = json.dumps({"model": "claude-sonnet-4-5", "stream": True, "max_tokens": 1024,
+                       "system": messages[0]["content"], "tools": CLAUDE_TOOLS,
+                       "messages": messages[1:]}).encode()
+    text, done = "", False
+    try:
+        if ctx:
+            conn = http.client.HTTPSConnection("127.0.0.1", port, timeout=60, context=ctx)
+        else:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+        conn.request("POST", "/v1/messages", body, dict(CLAUDE_HEADERS, **{"Content-Type": "application/json"}))
+        resp = conn.getresponse()
+        if resp.status != 200:
+            raise Incomplete
+        name = None
+        for line in resp:
+            line = line.strip()
+            if line.startswith(b"event:"):
+                name = line[6:].strip().decode()
+            elif line.startswith(b"data:"):
+                d = json.loads(line[5:])
+                if d["type"] == "error" or d["type"] != name:
+                    raise Incomplete
+                if d["type"] == "content_block_delta":
+                    text += d["delta"].get("text") or d["delta"].get("partial_json") or ""
+                done = d["type"] == "message_stop"
+        conn.close()
+    except (OSError, http.client.HTTPException, ValueError):
+        raise Incomplete
+    if not done:
+        raise Incomplete
+    return text, len(body)
+
+
+def session(port, max_tries=1, ctx=None, seed=7, chat=chat):
     rng = random.Random(seed)
     task = "" if seed == 7 else " Start in module %d." % seed     # other seeds: another conversation
     messages = [{"role": "system", "content": "You are a coding agent. " + "Follow the rules. " * 80},
@@ -98,13 +139,13 @@ def spawn(server):
     return server.server_address[1]
 
 
-def sessions(port, count, max_tries=1, ctx=None):
+def sessions(port, count, max_tries=1, ctx=None, chat=chat):
     """Run `count` different sessions at the same time, like an agent with sub-agents.
     Returns the same values as session(), with one list of replies per session."""
     out = [None] * count
 
     def one(i):
-        out[i] = session(port, max_tries, ctx, seed=100 + i)
+        out[i] = session(port, max_tries, ctx, seed=100 + i, chat=chat)
 
     threads = [threading.Thread(target=one, args=(i,)) for i in range(count)]
     for t in threads:
@@ -136,11 +177,12 @@ def run(mode, mean_cut=None, max_tries=1, up_rate=None, down_rate=None, style="o
                                   **link_options)
         port = spawn(server)
     t0 = time.time()
+    chat_fn = chat_anthropic if style == "anthropic" else chat
     if parallel > 1:
-        replies, tries, raw, gz = sessions(port, parallel, max_tries, ctx)
+        replies, tries, raw, gz = sessions(port, parallel, max_tries, ctx, chat_fn)
     else:
-        replies, tries, raw, gz = session(port, max_tries, ctx)
-    out = dict(secs=time.time() - t0, replies=replies, tries=tries, up=link.up, down=link.down,
+        replies, tries, raw, gz = session(port, max_tries, ctx, chat=chat_fn)
+    out = dict(seen=mock.seen, secs=time.time() - t0, replies=replies, tries=tries, up=link.up, down=link.down,
                cuts=link.cuts, conns=link.conns, gens=mock.gens, gz=gz, raw=raw)
     if mode != "direct":
         out.update(server.edge.link.stats)
@@ -235,6 +277,20 @@ def parallel():
     table(rows)
 
 
+def anthropic():
+    """The same session in the Anthropic Messages format."""
+    d = run("direct", style="anthropic")
+    t = run("thinwire", style="anthropic")
+    c = run("thinwire", 3000, style="anthropic")
+    assert t["replies"] == d["replies"] == c["replies"], "thinwire changed the answers"
+    assert c["gens"] == TURNS, "thinwire made the model generate again"
+    for name, r in (("Clean link, direct", d), ("Clean link, thinwire", t), ("Cut about every 3 KB, thinwire", c)):
+        print("%-34s uplink %9d B  downlink %9d B  cuts %3d  generations %d" % (
+            name, r["up"], r["down"], r["cuts"], r["gens"]))
+    print("Uplink reduction: %.1fx. Downlink reduction: %.1fx. Total: %.1fx" % (
+        d["up"] / t["up"], d["down"] / t["down"], (d["up"] + d["down"]) / (t["up"] + t["down"])))
+
+
 def slow():
     """The same session on a 2G (EDGE) class link: 60 kbit/s up, 120 kbit/s down."""
     for mode in ("thinwire", "direct"):
@@ -244,4 +300,4 @@ def slow():
 
 
 if __name__ == "__main__":
-    {"slow": slow, "tls": tls, "parallel": parallel}.get("".join(sys.argv[1:]), main)()
+    {"slow": slow, "tls": tls, "parallel": parallel, "anthropic": anthropic}.get("".join(sys.argv[1:]), main)()

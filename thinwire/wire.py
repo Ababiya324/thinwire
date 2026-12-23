@@ -55,6 +55,7 @@ def recv(f):
 
 
 NO_BASE = "0" * 12
+FORWARD = ("Authorization", "x-api-key", "anthropic-version", "anthropic-beta")   # headers the provider needs
 
 
 def _dictionary(base):
@@ -63,8 +64,9 @@ def _dictionary(base):
     return canon(base["messages"])[-32768:]
 
 
-def encode_request(rid, sid, path, params, messages, auth, base):
+def encode_request(rid, sid, path, params, messages, headers, base):
     """Encode a chat request as a difference against `base`, an earlier accepted request.
+    `headers` is the dict of forwarded headers (API key, API version).
 
     An agent sends its whole history again on every turn. Here only the messages
     between the shared prefix and the shared suffix travel over the link.
@@ -74,7 +76,7 @@ def encode_request(rid, sid, path, params, messages, auth, base):
     new = messages
     if base is None:
         head["params"] = params
-        head["auth"] = auth
+        head["headers"] = headers
         comp = zlib.compressobj(9)
     else:
         old = base["messages"]
@@ -89,8 +91,8 @@ def encode_request(rid, sid, path, params, messages, auth, base):
         new = messages[p:len(messages) - s]
         if base["params"] != params:
             head["params"] = params
-        if base["auth"] != auth:
-            head["auth"] = auth
+        if base["headers"] != headers:
+            head["headers"] = headers
         comp = zlib.compressobj(9, zdict=_dictionary(base))
     head["m"] = new
     prefix = (sid + (base["rid"] if base else NO_BASE)).encode()
@@ -108,7 +110,7 @@ def decode_request(payload, store):
         head = json.loads(zlib.decompress(payload[24:]))
         head["sid"] = sid
         return head, {"rid": head["rid"], "params": head["params"],
-                      "messages": head["m"], "auth": head["auth"]}
+                      "messages": head["m"], "headers": head["headers"]}
     base = store.get(b)
     if base is None:
         return {"sid": sid}, None
@@ -120,32 +122,50 @@ def decode_request(payload, store):
     return head, {"rid": head["rid"],
                   "params": head["params"] if "params" in head else base["params"],
                   "messages": messages,
-                  "auth": head["auth"] if "auth" in head else base["auth"]}
+                  "headers": head["headers"] if "headers" in head else base["headers"]}
+
+
+# Where the text piece of a stream chunk sits, for each stream format.
+TEXT_PATHS = (("choices", 0, "delta", "content"),   # OpenAI chat completions
+              ("delta", "text"),                    # Anthropic text_delta
+              ("delta", "partial_json"),            # Anthropic input_json_delta (tool input)
+              ("delta", "thinking"))                # Anthropic thinking_delta
+
+
+def _holder(obj, path):
+    """The dict that holds the text piece at `path`, or None if the chunk has none."""
+    for key in path[:-1]:
+        if key == 0:
+            if not isinstance(obj, list) or len(obj) != 1:
+                return None
+        elif not isinstance(obj, dict) or key not in obj:
+            return None
+        obj = obj[key]
+    return obj if isinstance(obj, dict) and isinstance(obj.get(path[-1]), str) else None
 
 
 def split_text(rest):
     """Split a stream chunk into (shape, text).
 
-    The shape is the chunk with its text piece removed. Providers repeat the same
-    shape for almost every chunk, whatever extra fields they add, so after the
-    first chunk of a shape only the text has to travel.
+    The shape is the chunk with its text piece removed, and the path of that piece.
+    Providers repeat the same shape for almost every chunk, whatever extra fields
+    they add, so after the first chunk of a shape only the text has to travel.
+    The SSE event name ("@") is a field of the chunk here, so it is part of the shape.
     Returns (None, None) for a chunk with no single text piece.
     """
-    try:
-        choices = rest["choices"]
-        text = choices[0]["delta"]["content"]
-    except (KeyError, IndexError, TypeError):
-        return None, None
-    if len(choices) != 1 or not isinstance(text, str):
-        return None, None
-    shape = json.loads(canon(rest))
-    shape["choices"][0]["delta"]["content"] = ""
-    return shape, text
+    for path in TEXT_PATHS:
+        holder = _holder(rest, path)
+        if holder is not None:
+            blank = json.loads(canon(rest))
+            _holder(blank, path)[path[-1]] = ""
+            return (path, blank), holder[path[-1]]
+    return None, None
 
 
 def fill_text(shape, text):
-    chunk = json.loads(canon(shape))
-    chunk["choices"][0]["delta"]["content"] = text
+    path, blank = shape
+    chunk = json.loads(canon(blank))
+    _holder(chunk, path)[path[-1]] = text
     return chunk
 
 
@@ -155,3 +175,18 @@ def rebuild(head, rest):
     for key in chunk.pop("-", []):
         chunk.pop(key, None)
     return chunk
+
+
+TAIL = b"\x00\x00\xff\xff"   # every sync flush ends with these bytes, so they do not travel
+
+
+def packer():
+    """Compress the `J` chunks of one stream. Each chunk can use the ones before it,
+    so field names that come back in every chunk cost little after the first time."""
+    comp = zlib.compressobj(9, zlib.DEFLATED, -15)
+    return lambda data: (comp.compress(data) + comp.flush(zlib.Z_SYNC_FLUSH))[:-4]
+
+
+def unpacker():
+    de = zlib.decompressobj(-15)
+    return lambda data: de.decompress(data + TAIL)
