@@ -1,10 +1,10 @@
 [project]
 name = "thinwire"
-version = "0.2.0"
+version = "0.3.0"
 description = "A transport that makes LLM APIs usable on slow, metered, unstable networks"
 readme = "README.md"
 license = { text = "MIT" }
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 
 [project.scripts]
 thinwire = "thinwire.__main__:main"

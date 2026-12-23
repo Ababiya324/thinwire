@@ -192,7 +192,7 @@ After a resume the relay starts with small writes (128 bytes, then twice as much
 
 An edge and a relay of version 0.2.0 do not know the frames `C`, `K` and `P`. Update both sides together.
 
-## Limits of version 0.2.0
+## Limits of version 0.3.0
 
 - OpenAI chat completion requests (`/v1/chat/completions`) and Anthropic Messages requests (`/v1/messages`) only. No Responses API format yet.
 - The Anthropic format is tested against the fake provider only, not against the real Claude API.
