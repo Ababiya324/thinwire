@@ -15,7 +15,7 @@ import random
 import time
 from urllib.parse import urlsplit
 
-from thinwire import edge, relay
+from thinwire import __version__, edge, relay
 
 from .badlink import BadLink
 from .run import spawn, tool_output
@@ -48,6 +48,7 @@ def main():
     ap.add_argument("--path", default="/v1/chat/completions")
     ap.add_argument("--pause", type=float, default=0, help="seconds to wait between turns")
     a = ap.parse_args()
+    print("thinwire %s, server %s, model %s" % (__version__, urlsplit(a.upstream).netloc, a.model), flush=True)
     auth = "Bearer " + os.environ.get("THINWIRE_KEY", "")
     u = urlsplit(a.upstream)
     path = u.path.rstrip("/") + a.path
