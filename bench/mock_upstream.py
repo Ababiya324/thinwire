@@ -14,12 +14,19 @@ WORDS = ("the of and to in is that for it as with was on be by this are or from 
 class Mock(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, tokens=120, style="openai"):
+    def __init__(self, tokens=120, style="openai", tls_ctx=None):
         self.style = style
+        self.tls_ctx = tls_ctx
         self.gens = 0
         self.tokens = tokens
         self.glock = threading.Lock()
         super().__init__(("127.0.0.1", 0), Handler)
+
+    def get_request(self):
+        sock, addr = super().get_request()
+        if self.tls_ctx:    # the handshake runs later, in the thread of this connection
+            sock = self.tls_ctx.wrap_socket(sock, server_side=True, do_handshake_on_connect=False)
+        return sock, addr
 
 
 class Handler(BaseHTTPRequestHandler):
