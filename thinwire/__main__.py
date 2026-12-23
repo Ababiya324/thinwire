@@ -22,6 +22,12 @@ def main():
     e.add_argument("--relay", required=True, help="host:port of the relay")
     e.add_argument("--tls", action="store_true")
     e.add_argument("--cafile")
+    e.add_argument("--keepalive", type=int, default=45,
+                   help="seconds of silence before a ping, 0 for no pings (default 45)")
+    e.add_argument("--idle-close", type=int, default=300,
+                   help="close the connection after this many seconds with no request, 0 for never (default 300)")
+    e.add_argument("--small-handshake", action="store_true",
+                   help="offer the X25519 key exchange only: a smaller TLS handshake, no post-quantum key")
     a = ap.parse_args()
     if a.cmd == "relay":
         h, p = hostport(a.listen)
@@ -31,7 +37,8 @@ def main():
     else:
         h, p = hostport(a.listen)
         rh, rp = hostport(a.relay)
-        srv = edge.make_server(h, p, rh, rp, a.tls, a.cafile)
+        srv = edge.make_server(h, p, rh, rp, a.tls, a.cafile, keepalive=a.keepalive,
+                               idle_close=a.idle_close, small_handshake=a.small_handshake)
     print("thinwire %s listening on %s:%d" % (a.cmd, h, p))
     srv.serve_forever()
 

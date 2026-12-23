@@ -1,6 +1,7 @@
 """Relay: runs on a server with a good connection to the model provider."""
 import http.client
 import json
+import socket
 import socketserver
 import ssl
 import threading
@@ -9,10 +10,12 @@ import zlib
 from collections import OrderedDict
 from urllib.parse import urlsplit
 
-from .wire import canon, decode_request, frame, recv, request_sid, send, split_text
+from .wire import canon, decode_request, frame, recv, request_sid, split_text, unvarint, varint
 
 KEEP = 8          # accepted requests remembered per session
 JOB_TTL = 600     # seconds a finished answer stays available for resume
+FIRST_WAIT = 0.25     # seconds the `A` frame waits for the first events, to share one write with them
+RESUME_WRITE = 128    # bytes in the first write after a resume, each later write may be twice as big
 
 
 class Job:
@@ -110,50 +113,143 @@ class Relay:
                 job.put(b"X", canon({"error": "upstream closed the stream early"}))
             job.finish()
 
-    def serve(self, sock, job, n):
-        while True:
-            with job.cv:
-                while len(job.events) <= n and not job.done:
-                    job.cv.wait(30)
-            if self.flush:
-                time.sleep(self.flush)   # collect several pieces into one write
-            with job.cv:
-                batch = job.events[n:]
-                done = job.done
-            if batch:
-                sock.sendall(b"".join(batch))
-                n += len(batch)
-            elif done:
-                return
+    def serve(self, conn, sid, token, job, n, first=b"", limit=0):
+        """Send the events of `job` from number `n` on stream `sid` of one connection.
+        `first` is a frame to send together with the first events (the `A` frame).
+        It goes out after FIRST_WAIT seconds at the latest, so the edge always gets a
+        quick answer to a `Q` or `S` frame.
+
+        `limit` is the most bytes to put in one write, 0 for no limit. A resume starts
+        with small writes that double each time. With TLS one write is one record, and
+        a record that is cut in the middle is lost as a whole. After a drop the link is
+        likely bad, so small records make sure some events get through before the next cut.
+        """
+        try:
+            while conn.live(sid, token):
+                with job.cv:
+                    if len(job.events) <= n and not job.done:
+                        job.cv.wait(FIRST_WAIT if first else 30)
+                if self.flush:
+                    time.sleep(self.flush)   # collect several pieces into one write
+                with job.cv:
+                    batch = job.events[n:]
+                    done = job.done
+                while batch or first:
+                    take, size = 1, len(batch[0]) if batch else 0
+                    while take < len(batch) and (not limit or size + len(batch[take]) <= limit):
+                        size += len(batch[take])
+                        take += 1
+                    if not conn.write(sid, token, first + b"".join(batch[:take])):
+                        return
+                    n += min(take, len(batch))
+                    batch = batch[take:]
+                    first = b""
+                    limit *= 2
+                if done and n >= len(job.events):
+                    return
+        finally:
+            conn.end(sid, token)
+
+
+class Conn:
+    """One connection from an edge. The frames of many requests share it.
+
+    Each request in flight has a stream number. A `C` frame names the stream of the
+    frames that follow. Every stream has its own sender thread. The write lock keeps
+    the frames of different streams whole.
+    """
+
+    def __init__(self, sock):
+        self.sock = sock
+        self.wlock = threading.Lock()
+        self.out = 0            # stream of the last frame written
+        self.streams = {}       # stream number -> token of the thread that serves it
+        self.closed = False
+
+    def start(self, relay, sid, job, n, first=b"", limit=0):
+        token = object()
+        with self.wlock:
+            self.streams[sid] = token      # a thread that served this number before stops
+        threading.Thread(target=relay.serve, args=(self, sid, token, job, n, first, limit),
+                         daemon=True).start()
+
+    def live(self, sid, token):
+        with self.wlock:
+            return not self.closed and self.streams.get(sid) is token
+
+    def end(self, sid, token=None):
+        with self.wlock:
+            if token is None or self.streams.get(sid) is token:
+                self.streams.pop(sid, None)
+
+    def write(self, sid, token, data):
+        """Write whole frames in one call. sid None: frames that belong to no stream.
+        Returns False when the connection is gone or the stream has a new owner."""
+        with self.wlock:
+            if self.closed or (token is not None and self.streams.get(sid) is not token):
+                return False
+            if sid is not None and sid != self.out:
+                data = frame(b"C", varint(sid)) + data
+                self.out = sid
+            try:
+                self.sock.sendall(data)
+                return True
+            except OSError:
+                self.closed = True
+                return False
+
+    def close(self):
+        with self.wlock:
+            self.closed = True
+            self.streams.clear()
 
 
 def make_handler(relay):
     class Handler(socketserver.StreamRequestHandler):
         def handle(self):
+            sock = self.request
+            conn, cur = Conn(sock), 0
             try:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+                if hasattr(socket, "TCP_KEEPIDLE"):     # find a vanished edge after 5 minutes
+                    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, 300)
+                if isinstance(sock, ssl.SSLSocket):     # handshake here, not in the accept loop
+                    sock.settimeout(30)
+                    sock.do_handshake()
+                    sock.settimeout(None)
                 while True:
                     kind, payload = recv(self.rfile)
-                    if kind == b"Q":
+                    if kind == b"C":
+                        cur = unvarint(payload)
+                    elif kind == b"P":
+                        conn.write(None, None, frame(b"P"))
+                    elif kind == b"K":                  # the edge gave up this stream
+                        conn.end(cur)
+                    elif kind == b"Q":
                         with relay.lock:
                             store = dict(relay.sessions.get(request_sid(payload), {}))
                         head, entry = decode_request(payload, store)
                         if entry is None:
-                            send(self.request, b"M")
+                            conn.end(cur)
+                            conn.write(cur, None, frame(b"M"))
                             continue
                         job = relay.start_job(head, entry)
-                        send(self.request, b"A")
-                        return relay.serve(self.request, job, 0)
-                    if kind == b"S":
+                        conn.start(relay, cur, job, 0, frame(b"A"))
+                    elif kind == b"S":
                         want = json.loads(payload)
                         with relay.lock:
                             job = relay.jobs.get(want["rid"])
                         if job is None:
-                            send(self.request, b"U")
+                            conn.end(cur)
+                            conn.write(cur, None, frame(b"U"))
                             continue
-                        return relay.serve(self.request, job, want["n"])
-                    return
+                        conn.start(relay, cur, job, want["n"], frame(b"A"), RESUME_WRITE)
+                    else:
+                        return
             except (OSError, ConnectionError, ValueError, KeyError, zlib.error):
                 return
+            finally:
+                conn.close()
     return Handler
 
 
@@ -162,10 +258,16 @@ class Server(socketserver.ThreadingTCPServer):
     daemon_threads = True
 
 
+def server_context(cert, key):
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(cert, key)
+    ctx.num_tickets = 1     # one session ticket is enough for the edge, a second one costs bytes
+    return ctx
+
+
 def make_server(host, port, upstream, flush=0.05, cert=None, key=None):
     server = Server((host, port), make_handler(Relay(upstream, flush)))
     if cert:
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        ctx.load_cert_chain(cert, key)
-        server.socket = ctx.wrap_socket(server.socket, server_side=True)
+        server.socket = server_context(cert, key).wrap_socket(
+            server.socket, server_side=True, do_handshake_on_connect=False)
     return server

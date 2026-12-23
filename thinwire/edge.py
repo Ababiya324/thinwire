@@ -1,7 +1,6 @@
 """Edge: runs on the user's device and looks like an OpenAI-compatible API on localhost."""
 import json
 import os
-import socket
 import ssl
 import threading
 import time
@@ -9,25 +8,31 @@ import zlib
 from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from .wire import canon, encode_request, fill_text, rebuild, recv, send, split_text
+from .link import Link
+from .wire import canon, encode_request, fill_text, rebuild, split_text
 
 KEEP = 8
 
 
 class Edge:
-    def __init__(self, relay_host, relay_port, tls=False, cafile=None, patience=120):
-        self.addr = (relay_host, relay_port)
-        self.ctx = ssl.create_default_context(cafile=cafile) if tls else None
+    def __init__(self, relay_host, relay_port, tls=False, cafile=None, patience=120,
+                 keepalive=45, idle_close=300, small_handshake=False):
+        ctx = ssl.create_default_context(cafile=cafile) if tls else None
+        if ctx and hasattr(ssl, "OP_IGNORE_UNEXPECTED_EOF"):
+            # A link that ends with no TLS goodbye is normal here. Without this option
+            # OpenSSL then marks the session as not reusable, and every reconnect pays a
+            # full handshake. A cut-off answer is still noticed: every frame has a length
+            # and every answer has an end frame.
+            ctx.options |= ssl.OP_IGNORE_UNEXPECTED_EOF
+        if ctx and small_handshake:
+            # Offer the X25519 key exchange only. Newer OpenSSL versions also offer a
+            # post-quantum key by default. That key adds about 2 KB to every handshake.
+            ctx.set_ecdh_curve("X25519")
+        self.link = Link((relay_host, relay_port), ctx, keepalive, idle_close)
         self.patience = patience          # seconds without progress before giving up
         self.sid = os.urandom(6).hex()
         self.history = OrderedDict()
         self.lock = threading.Lock()
-
-    def connect(self):
-        s = socket.create_connection(self.addr, timeout=120)
-        if self.ctx:
-            s = self.ctx.wrap_socket(s, server_hostname=self.addr[0])
-        return s
 
     def pick_base(self, messages):
         """Choose the remembered request that shares the longest prefix with this one."""
@@ -41,60 +46,63 @@ class Edge:
                     best, best_len = entry, p
         return best
 
+    def accepted(self, entry):
+        """Remember a request that the relay has, as a possible base for later requests."""
+        with self.lock:
+            if entry["rid"] not in self.history:
+                self.history[entry["rid"]] = entry
+                while len(self.history) > KEEP:
+                    self.history.popitem(last=False)
+
     def call(self, path, body, auth):
-        """Yield (kind, payload) events for one request. Reconnects and resumes on its own."""
+        """Yield (kind, payload) events for one request. Resumes on its own after the
+        link drops. All calls share one connection to the relay."""
         rid = os.urandom(6).hex()
         messages = body["messages"]
         params = {k: v for k, v in body.items() if k != "messages"}
         entry = {"rid": rid, "params": params, "messages": messages, "auth": auth}
-        use_base, sent, n, delay = True, False, 0, 0.2
+        use_base, sent, n, clean = True, False, 0, False
         deadline = time.time() + self.patience
+        link, st = self.link, self.link.open()
 
         def request_frame():
             base = self.pick_base(messages) if use_base else None
             return encode_request(rid, self.sid, path, params, messages, auth, base)
 
-        while True:
-            sock = None
-            try:
-                sock = self.connect()
-                f = sock.makefile("rb")
-                if sent:
-                    send(sock, b"S", canon({"rid": rid, "n": n}))
-                else:
-                    send(sock, b"Q", request_frame())
-                    sent = True
-                while True:
-                    kind, payload = recv(f)
-                    if kind == b"M":            # relay does not know our base: send in full
-                        use_base = False
-                        send(sock, b"Q", request_frame())
-                    elif kind == b"U":          # relay never got the request: send it again
-                        send(sock, b"Q", request_frame())
-                    elif kind == b"A":
-                        with self.lock:
-                            self.history[rid] = entry
-                            while len(self.history) > KEEP:
-                                self.history.popitem(last=False)
+        try:
+            while True:
+                try:
+                    gen = link.ensure()
+                    if sent:
+                        link.send(st, gen, b"S", canon({"rid": rid, "n": n}))
                     else:
-                        n += 1
-                        delay = 0.2
-                        deadline = time.time() + self.patience
-                        yield kind, payload
-                        if kind in (b"E", b"X", b"R"):
-                            return
-            except (OSError, ConnectionError):
-                if time.time() > deadline:
-                    yield b"X", canon({"error": "thinwire: relay unreachable"})
-                    return
-                time.sleep(delay)
-                delay = min(delay * 2, 5)
-            finally:
-                if sock is not None:
-                    try:
-                        sock.close()
-                    except OSError:
-                        pass
+                        link.send(st, gen, b"Q", request_frame())
+                        sent = True
+                    while True:
+                        kind, payload = link.recv(st, gen, deadline - time.time())
+                        if kind == b"M":            # relay does not know our base: send in full
+                            use_base = False
+                            link.send(st, gen, b"Q", request_frame())
+                        elif kind == b"U":          # relay never got the request: send it again
+                            link.send(st, gen, b"Q", request_frame())
+                        elif kind == b"A":
+                            self.accepted(entry)
+                        else:
+                            if n == 0:      # the `A` frame can be lost in a cut. An answer
+                                self.accepted(entry)    # frame also shows the relay has the request.
+                            n += 1
+                            deadline = time.time() + self.patience
+                            clean = kind in (b"E", b"X", b"R")
+                            yield kind, payload
+                            if clean:
+                                return
+                except (OSError, ConnectionError):
+                    if time.time() > deadline:
+                        yield b"X", canon({"error": "thinwire: relay unreachable"})
+                        return
+                    link.pause()
+        finally:
+            link.close(st, clean)
 
 
 def make_handler(edge):
@@ -159,5 +167,9 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
 
 
-def make_server(host, port, relay_host, relay_port, tls=False, cafile=None, patience=120):
-    return Server((host, port), make_handler(Edge(relay_host, relay_port, tls, cafile, patience)))
+def make_server(host, port, relay_host, relay_port, tls=False, cafile=None, patience=120, **link_options):
+    """link_options: keepalive, idle_close, small_handshake (see Edge)."""
+    edge = Edge(relay_host, relay_port, tls, cafile, patience, **link_options)
+    server = Server((host, port), make_handler(edge))
+    server.edge = edge
+    return server

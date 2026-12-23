@@ -19,6 +19,14 @@ def varint(n):
             return bytes(out)
 
 
+def unvarint(data):
+    n = shift = 0
+    for c in data:
+        n |= (c & 0x7F) << shift
+        shift += 7
+    return n
+
+
 def frame(kind, payload=b""):
     return kind + varint(len(payload)) + payload
 

@@ -59,14 +59,25 @@ def make():
 
 
 def server_context():
+    """The same TLS settings as the relay."""
+    from thinwire.relay import server_context as relay_context
+    chain, key, _ = make()
+    return relay_context(chain, key)
+
+
+def provider_context():
+    """Library default settings, for the fake provider in the direct runs."""
     chain, key, _ = make()
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(chain, key)
     return ctx
 
 
-def client_context():
-    return ssl.create_default_context(cafile=make()[2])
+def client_context(small_handshake=False):
+    ctx = ssl.create_default_context(cafile=make()[2])
+    if small_handshake:
+        ctx.set_ecdh_curve("X25519")
+    return ctx
 
 
 def _echo_server(ctx):
@@ -85,6 +96,8 @@ def _echo_server(ctx):
                 conn.sendall(data)
         except OSError:
             pass
+        finally:
+            conn.close()
 
     def loop():
         while True:
