@@ -26,7 +26,7 @@ def stream(conn, path, body, auth):
     conn.request("POST", path, raw, {"Content-Type": "application/json", "Authorization": auth})
     resp = conn.getresponse()
     if resp.status != 200:
-        raise SystemExit("provider returned %d: %s" % (resp.status, resp.read()[:300]))
+        raise SystemExit("%s returned %d: %s" % (conn.host, resp.status, resp.read()[:300]))
     data = resp.read()
     text = ""
     for line in data.split(b"\n"):
@@ -34,6 +34,9 @@ def stream(conn, path, body, auth):
         if line.startswith(b"data:") and line != b"data: [DONE]":
             for c in json.loads(line[5:]).get("choices", []):
                 text += c.get("delta", {}).get("content") or ""
+    if not text:
+        raise SystemExit("no text in the stream. content-type %s, first bytes: %r" % (
+            resp.getheader("Content-Type"), data[:600]))
     return text, len(raw), len(data)
 
 
@@ -64,8 +67,6 @@ def main():
         up, down = up + n_up, down + n_down
         again, _, _ = stream(http.client.HTTPConnection("127.0.0.1", edge_port, timeout=120),
                              a.path, body, auth)
-        if not again:
-            raise SystemExit("thinwire returned an empty answer on turn %d" % (turn + 1))
         messages += [{"role": "assistant", "content": reply},
                      {"role": "user", "content": tool_output(rng) + "\nContinue."}]
         print("turn %2d  direct %8d up %8d down   thinwire %7d up %7d down" % (

@@ -56,7 +56,8 @@ def chat(port, messages):
                 d = json.loads(line[5:])
                 if "error" in d:
                     raise Incomplete
-                text += d["choices"][0]["delta"].get("content") or ""
+                for c in d["choices"]:
+                    text += c["delta"].get("content") or ""
         conn.close()
     except (OSError, http.client.HTTPException, ValueError):
         raise Incomplete
