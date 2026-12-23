@@ -41,7 +41,7 @@ For a user who pays per megabyte on a 2G or 3G link, this decides if an agent is
 | Cut about every 3 KB, thinwire | 25,393 B | 36,152 B | 25 | 30 | yes |
 
 - Clean link: **89x** less uplink, **30x** less downlink, **52x** less in total.
-- Against a client that gzips every request body (258,792 B): still **12x** less uplink. Most providers do not accept gzip request bodies.
+- Against a client that gzips every request body (258,792 B): still **12x** less uplink. Whether a provider accepts gzip request bodies differs by provider.
 - On the bad links the direct client never finishes the session. thinwire finishes it with the same answers and exactly 30 generations.
 
 ### Anthropic Messages format
@@ -138,7 +138,7 @@ The full survey is in [docs/RELATED.md](docs/RELATED.md). In short:
 - **Resume is not new.** OpenAI background mode, [Peashoot](https://github.com/Chang-Chia-Chi/Peashoot), Ably AI Transport, Vercel `resumable-stream` and `streamhub` keep an answer alive while the reader is away.
 - Eloquent (arXiv 2401.12961) reduces stalls from packet loss in token streaming.
 - **What may be new:** the compact stream that learns the chunk shape, and the join of delta requests, a compact stream and resume in one drop-in proxy pair. I found no project that does either. This comes from a web and GitHub search on 23 December 2026, not from a proof. Please tell me if you know one.
-- Some earlier tools are ahead of thinwire: they rebuild requests byte for byte with a hash check, and they support the Anthropic and Responses formats.
+- Some earlier tools are ahead of thinwire: they rebuild requests byte for byte with a hash check, and some support the OpenAI Responses format.
 
 ## Limits of version 0.2.0
 
