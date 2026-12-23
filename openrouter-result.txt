@@ -1,0 +1,12 @@
+thinwire 0.3.0, server openrouter.ai, model openai/gpt-4o-mini
+turn  1  direct      245 up    47897 down   thinwire     318 up    1510 down
+turn  2  direct     4132 up   111408 down   thinwire    1320 up    3391 down
+turn  3  direct    10941 up   174935 down   thinwire    2139 up    5374 down
+turn  4  direct    21815 up   238470 down   thinwire    2982 up    7319 down
+turn  5  direct    37423 up   302019 down   thinwire    3873 up    9257 down
+turn  6  direct    57003 up   365576 down   thinwire    4612 up   11184 down
+turn  7  direct    82254 up   429148 down   thinwire    5531 up   13085 down
+turn  8  direct   113186 up   492715 down   thinwire    6422 up   15033 down
+turn  9  direct   146952 up   556250 down   thinwire    6993 up   16975 down
+turn 10  direct   183904 up   619777 down   thinwire    7632 up   18880 down
+uplink 24.1x smaller, downlink 32.8x smaller, total 30.3x smaller

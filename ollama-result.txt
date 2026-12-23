@@ -1,0 +1,12 @@
+writing manifest [K
+success [K[?25h[?2026l
+thinwire 0.3.0, server 127.0.0.1:11434, model qwen2.5:0.5b
+turn  1  direct      239 up    37084 down   thinwire     258 up    1461 down
+turn  2  direct     4141 up    83876 down   thinwire    1230 up    2618 down
+turn  3  direct    10493 up   130670 down   thinwire    1606 up    3772 down
+turn  4  direct    20458 up   177469 down   thinwire    2105 up    5220 down
+turn  5  direct    34677 up   224273 down   thinwire    2675 up    6385 down
+turn  6  direct    52376 up   271070 down   thinwire    3134 up    7549 down
+turn  7  direct    75242 up   317867 down   thinwire    3728 up    8706 down
+turn  8  direct   103270 up   329055 down   thinwire    4330 up   10040 down
+uplink 23.8x smaller, downlink 32.8x smaller, total 30.1x smaller
