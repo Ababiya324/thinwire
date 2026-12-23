@@ -19,12 +19,14 @@ jobs:
       - name: Real model server on this machine (Ollama)
         run: |
           set -o pipefail
-          curl -fsSL https://ollama.com/install.sh | sh
-          sleep 5
-          ollama pull qwen2.5:0.5b
-          python -m bench.real --upstream http://127.0.0.1:11434 --model qwen2.5:0.5b --turns 8 2>&1 | tee ollama-result.txt
+          {
+            curl -fsSL https://ollama.com/install.sh | sh > install.log 2>&1 || tail -5 install.log
+            sleep 5
+            ollama pull qwen2.5:0.5b 2>&1 | tail -2
+            python -m bench.real --upstream http://127.0.0.1:11434 --model qwen2.5:0.5b --turns 8
+          } 2>&1 | tee ollama-result.txt
       - name: OpenRouter (runs only when the repository has an OPENROUTER_KEY secret)
-        if: always() && env.OPENROUTER_KEY != ''
+        if: always() && env.OPENROUTER_KEY != '' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[real]'))
         env:
           THINWIRE_KEY: ${{ secrets.OPENROUTER_KEY }}
         run: |

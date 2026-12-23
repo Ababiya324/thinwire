@@ -56,7 +56,7 @@ That is **38x** less waiting on the network. The fake provider answers in about 
 
 ### What these numbers are
 
-They count TCP payload bytes on a simulated link with a fake provider that uses the OpenAI stream format. They are not yet measured on a real cellular network.
+They count TCP payload bytes on a simulated link with a fake provider that uses the OpenAI stream format. The link in these runs is simulated. A real cellular network is not measured yet.
 
 ### Real model servers
 
@@ -65,10 +65,13 @@ GitHub runs `bench.real` on every push (workflow `real-provider`) and saves the 
 | Server | Version | Uplink | Downlink | Total |
 |---|---|---|---|---|
 | Ollama, `qwen2.5:0.5b`, 8 turns | 0.1.1 | 24.8x less (107,043 B to 4,315 B) | 31.1x less (375,227 B to 12,049 B) | 29.5x less |
+| OpenRouter, `openai/gpt-4o-mini`, 10 turns | 0.1.1 | 24.6x less (180,938 B to 7,348 B) | 26.6x less (618,975 B to 23,230 B) | 26.2x less |
 | OpenRouter, `openai/gpt-4o-mini`, 10 turns | 0.1.0 | 16.9x less (182,375 B to 10,770 B) | 2.5x less (622,640 B to 250,055 B) | 3.1x less |
 
-- The Ollama server runs on the same GitHub machine as the test. It is a real model server with its own stream format, but not a provider reached over the internet.
-- The OpenRouter downlink result with 0.1.0 was poor. OpenRouter adds fields to every chunk, and 0.1.0 recognised only the plain OpenAI chunk shape. Version 0.1.1 learns the chunk shape from the stream itself. OpenRouter is not measured again yet. The workflow measures it on its own when the repository has a secret named `OPENROUTER_KEY`.
+- OpenRouter is a real provider reached over the internet from a GitHub machine. Direct bytes count the request body and the stream body only (no TLS, no HTTP headers).
+- The Ollama server runs on the same GitHub machine as the test. It is a real model server with its own stream format.
+- The 0.1.0 downlink result on OpenRouter was poor. OpenRouter adds fields to every chunk, and 0.1.0 recognised only the plain OpenAI chunk shape. Version 0.1.1 learns the chunk shape from the stream itself, and the downlink went from 2.5x to 26.6x.
+- The OpenRouter step runs when the repository has a secret named `OPENROUTER_KEY` and the commit message contains `[real]`, or when the workflow is started by hand.
 
 To measure against a real provider on your own machine:
 
