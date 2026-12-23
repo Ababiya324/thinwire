@@ -12,6 +12,7 @@ import http.client
 import json
 import os
 import random
+import time
 from urllib.parse import urlsplit
 
 from thinwire import edge, relay
@@ -41,10 +42,12 @@ def main():
     ap.add_argument("--upstream", required=True)
     ap.add_argument("--model", required=True)
     ap.add_argument("--turns", type=int, default=10)
+    ap.add_argument("--path", default="/v1/chat/completions")
+    ap.add_argument("--pause", type=float, default=0, help="seconds to wait between turns")
     a = ap.parse_args()
     auth = "Bearer " + os.environ.get("THINWIRE_KEY", "")
     u = urlsplit(a.upstream)
-    path = u.path.rstrip("/") + "/v1/chat/completions"
+    path = u.path.rstrip("/") + a.path
     cls = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
 
     relay_port = spawn(relay.make_server("127.0.0.1", 0, a.upstream))
@@ -60,13 +63,14 @@ def main():
         reply, n_up, n_down = stream(cls(u.netloc, timeout=120), path, body, auth)
         up, down = up + n_up, down + n_down
         again, _, _ = stream(http.client.HTTPConnection("127.0.0.1", edge_port, timeout=120),
-                             "/v1/chat/completions", body, auth)
+                             a.path, body, auth)
         if not again:
             raise SystemExit("thinwire returned an empty answer on turn %d" % (turn + 1))
         messages += [{"role": "assistant", "content": reply},
                      {"role": "user", "content": tool_output(rng) + "\nContinue."}]
         print("turn %2d  direct %8d up %8d down   thinwire %7d up %7d down" % (
             turn + 1, up, down, link.up, link.down), flush=True)
+        time.sleep(a.pause)
     print("uplink %.1fx smaller, downlink %.1fx smaller, total %.1fx smaller" % (
         up / link.up, down / link.down, (up + down) / (link.up + link.down)))
 

@@ -93,6 +93,9 @@ class Relay:
                     head = {k: v for k, v in chunk.items() if k not in ("choices", "usage")}
                     job.put(b"H", canon(head))
                 rest = {k: v for k, v in chunk.items() if k not in head or head[k] != v}
+                missing = [k for k in head if k not in chunk]
+                if missing:
+                    rest["-"] = missing
                 shape, text = split_text(rest)
                 if shape is not None and shape == last_shape:
                     job.put(b"T", text.encode())      # same shape as before: text only

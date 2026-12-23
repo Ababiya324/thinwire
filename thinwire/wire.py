@@ -139,3 +139,11 @@ def fill_text(shape, text):
     chunk = json.loads(canon(shape))
     chunk["choices"][0]["delta"]["content"] = text
     return chunk
+
+
+def rebuild(head, rest):
+    """Put the shared fields back into a chunk. "-" lists shared fields this chunk lacks."""
+    chunk = dict(head, **rest)
+    for key in chunk.pop("-", []):
+        chunk.pop(key, None)
+    return chunk

@@ -57,6 +57,8 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             if router:
                 self.wfile.write(b": OPENROUTER PROCESSING\n\n")
+                first = dict(base, choices=[], prompt_filter_results=[{"prompt_index": 0}])
+                self.wfile.write(b"data: " + json.dumps(first).encode() + b"\n\n")
             self.wfile.write(chunk({"role": "assistant", "content": "", "refusal": None}))
             for _ in range(self.server.tokens):
                 self.wfile.write(chunk({"content": " " + rng.choice(WORDS)}))
