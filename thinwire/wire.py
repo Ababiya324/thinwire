@@ -46,17 +46,28 @@ def recv(f):
     return kind, payload
 
 
+NO_BASE = "0" * 12
+
+
+def _dictionary(base):
+    """The end of the base conversation, used as a compression dictionary.
+    Text that the new messages repeat from the old ones then costs almost nothing."""
+    return canon(base["messages"])[-32768:]
+
+
 def encode_request(rid, sid, path, params, messages, auth, base):
     """Encode a chat request as a difference against `base`, an earlier accepted request.
 
     An agent sends its whole history again on every turn. Here only the messages
     between the shared prefix and the shared suffix travel over the link.
+    Layout: sid (12 bytes), base rid (12 bytes), then the compressed head.
     """
-    head = {"rid": rid, "sid": sid, "path": path}
+    head = {"rid": rid, "path": path}
     new = messages
     if base is None:
         head["params"] = params
         head["auth"] = auth
+        comp = zlib.compressobj(9)
     else:
         old = base["messages"]
         limit = min(len(old), len(messages))
@@ -66,25 +77,36 @@ def encode_request(rid, sid, path, params, messages, auth, base):
         s = 0
         while s < limit - p and old[-1 - s] == messages[-1 - s]:
             s += 1
-        head.update(b=base["rid"], p=p, s=s)
+        head.update(p=p, s=s)
         new = messages[p:len(messages) - s]
         if base["params"] != params:
             head["params"] = params
         if base["auth"] != auth:
             head["auth"] = auth
+        comp = zlib.compressobj(9, zdict=_dictionary(base))
     head["m"] = new
-    return zlib.compress(canon(head), 9)
+    prefix = (sid + (base["rid"] if base else NO_BASE)).encode()
+    return prefix + comp.compress(canon(head)) + comp.flush()
+
+
+def request_sid(payload):
+    return payload[:12].decode()
 
 
 def decode_request(payload, store):
     """Return (head, entry). entry is None when the base request is not known here."""
-    head = json.loads(zlib.decompress(payload))
-    if "b" not in head:
+    sid, b = payload[:12].decode(), payload[12:24].decode()
+    if b == NO_BASE:
+        head = json.loads(zlib.decompress(payload[24:]))
+        head["sid"] = sid
         return head, {"rid": head["rid"], "params": head["params"],
                       "messages": head["m"], "auth": head["auth"]}
-    base = store.get(head["b"])
+    base = store.get(b)
     if base is None:
-        return head, None
+        return {"sid": sid}, None
+    de = zlib.decompressobj(zdict=_dictionary(base))
+    head = json.loads(de.decompress(payload[24:]) + de.flush())
+    head["sid"] = sid
     old, p, s = base["messages"], head["p"], head["s"]
     messages = old[:p] + head["m"] + (old[len(old) - s:] if s else [])
     return head, {"rid": head["rid"],
@@ -93,21 +115,27 @@ def decode_request(payload, store):
                   "auth": head["auth"] if "auth" in head else base["auth"]}
 
 
-def text_only(rest):
-    """If a stream chunk carries only a text piece, return the text. Otherwise None."""
-    if set(rest) != {"choices"} or len(rest["choices"]) != 1:
-        return None
-    c = rest["choices"][0]
-    if not set(c) <= {"index", "delta", "finish_reason", "logprobs"}:
-        return None
-    if c.get("index") != 0 or c.get("finish_reason") is not None or c.get("logprobs") is not None:
-        return None
-    d = c.get("delta")
-    if not isinstance(d, dict) or set(d) != {"content"} or not isinstance(d["content"], str):
-        return None
-    return d["content"]
+def split_text(rest):
+    """Split a stream chunk into (shape, text).
+
+    The shape is the chunk with its text piece removed. Providers repeat the same
+    shape for almost every chunk, whatever extra fields they add, so after the
+    first chunk of a shape only the text has to travel.
+    Returns (None, None) for a chunk with no single text piece.
+    """
+    try:
+        choices = rest["choices"]
+        text = choices[0]["delta"]["content"]
+    except (KeyError, IndexError, TypeError):
+        return None, None
+    if len(choices) != 1 or not isinstance(text, str):
+        return None, None
+    shape = json.loads(canon(rest))
+    shape["choices"][0]["delta"]["content"] = ""
+    return shape, text
 
 
-def text_chunk(text):
-    return {"choices": [{"index": 0, "delta": {"content": text},
-                         "logprobs": None, "finish_reason": None}]}
+def fill_text(shape, text):
+    chunk = json.loads(canon(shape))
+    chunk["choices"][0]["delta"]["content"] = text
+    return chunk

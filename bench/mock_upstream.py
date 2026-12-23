@@ -14,7 +14,8 @@ WORDS = ("the of and to in is that for it as with was on be by this are or from 
 class Mock(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, tokens=120):
+    def __init__(self, tokens=120, style="openai"):
+        self.style = style
         self.gens = 0
         self.tokens = tokens
         self.glock = threading.Lock()
@@ -38,15 +39,24 @@ class Handler(BaseHTTPRequestHandler):
                 "created": 1766500000, "model": "gpt-4o-mini-2024-07-18",
                 "service_tier": "default", "system_fingerprint": "fp_" + seed[30:40]}
 
+        router = self.server.style == "openrouter"
+        if router:      # OpenRouter adds fields and repeats the role in every chunk
+            base["provider"] = "OpenAI"
+
         def chunk(delta, finish=None):
-            c = dict(base, choices=[{"index": 0, "delta": delta, "logprobs": None,
-                                     "finish_reason": finish}])
+            choice = {"index": 0, "delta": delta, "logprobs": None, "finish_reason": finish}
+            if router:
+                choice["delta"] = dict({"role": "assistant"}, **delta)
+                choice["native_finish_reason"] = finish
+            c = dict(base, choices=[choice])
             return b"data: " + json.dumps(c, separators=(",", ":")).encode() + b"\n\n"
 
         try:
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
+            if router:
+                self.wfile.write(b": OPENROUTER PROCESSING\n\n")
             self.wfile.write(chunk({"role": "assistant", "content": "", "refusal": None}))
             for _ in range(self.server.tokens):
                 self.wfile.write(chunk({"content": " " + rng.choice(WORDS)}))

@@ -9,7 +9,7 @@ import zlib
 from collections import OrderedDict
 from urllib.parse import urlsplit
 
-from .wire import canon, decode_request, frame, recv, send, text_only
+from .wire import canon, decode_request, frame, recv, request_sid, send, split_text
 
 KEEP = 8          # accepted requests remembered per session
 JOB_TTL = 600     # seconds a finished answer stays available for resume
@@ -78,7 +78,7 @@ class Relay:
                 job.put(b"R", zlib.compress(canon({"status": resp.status, "body": text}), 9))
                 terminal = True
                 return
-            head = None
+            head = last_shape = None
             for line in resp:
                 line = line.strip()
                 if not line.startswith(b"data:"):
@@ -93,11 +93,12 @@ class Relay:
                     head = {k: v for k, v in chunk.items() if k not in ("choices", "usage")}
                     job.put(b"H", canon(head))
                 rest = {k: v for k, v in chunk.items() if k not in head or head[k] != v}
-                text = text_only(rest)
-                if text is not None:
-                    job.put(b"T", text.encode())
+                shape, text = split_text(rest)
+                if shape is not None and shape == last_shape:
+                    job.put(b"T", text.encode())      # same shape as before: text only
                 else:
                     job.put(b"J", canon(rest))
+                    last_shape = shape
         except Exception as e:  # report every upstream failure to the client
             job.put(b"X", canon({"error": "upstream: %s" % e}))
             terminal = True
@@ -131,8 +132,7 @@ def make_handler(relay):
                     kind, payload = recv(self.rfile)
                     if kind == b"Q":
                         with relay.lock:
-                            sid = json.loads(zlib.decompress(payload))["sid"]
-                            store = dict(relay.sessions.get(sid, {}))
+                            store = dict(relay.sessions.get(request_sid(payload), {}))
                         head, entry = decode_request(payload, store)
                         if entry is None:
                             send(self.request, b"M")

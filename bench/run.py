@@ -92,8 +92,8 @@ def spawn(server):
     return server.server_address[1]
 
 
-def run(mode, mean_cut=None, max_tries=1, up_rate=None, down_rate=None):
-    mock = Mock()
+def run(mode, mean_cut=None, max_tries=1, up_rate=None, down_rate=None, style="openai"):
+    mock = Mock(style=style)
     up_port = spawn(mock)
     if mode == "direct":
         link = BadLink(up_port, mean_cut, up_rate=up_rate, down_rate=down_rate)

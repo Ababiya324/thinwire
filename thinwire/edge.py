@@ -9,7 +9,7 @@ import zlib
 from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from .wire import canon, encode_request, recv, send, text_chunk
+from .wire import canon, encode_request, fill_text, recv, send, split_text
 
 KEEP = 8
 
@@ -118,7 +118,7 @@ def make_handler(edge):
                     raise ValueError
             except ValueError:
                 return self.reply(400, '{"error":"thinwire supports chat completion requests only"}')
-            head, started = {}, False
+            head, shape, started = {}, None, False
 
             def event(obj):
                 self.wfile.write(b"data: " + json.dumps(obj, separators=(",", ":")).encode() + b"\n\n")
@@ -140,9 +140,11 @@ def make_handler(edge):
                     if kind == b"H":
                         head = json.loads(payload)
                     elif kind == b"T":
-                        event(dict(head, **text_chunk(payload.decode())))
+                        event(dict(head, **fill_text(shape, payload.decode())))
                     elif kind == b"J":
-                        event(dict(head, **json.loads(payload)))
+                        rest = json.loads(payload)
+                        shape = split_text(rest)[0]
+                        event(dict(head, **rest))
                     elif kind == b"X":
                         event(json.loads(payload))
                     elif kind == b"E":
