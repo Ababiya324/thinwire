@@ -110,9 +110,13 @@ Every frame is `kind (1 byte)`, `length (varint)`, `payload`.
 
 ## Earlier work and what is new
 
-- Resumable LLM streams already exist (Ably AI Transport, Vercel `resumable-stream`, `streamhub`). They are libraries for an app's own backend. They do not reduce bytes.
+The full survey is in [docs/RELATED.md](docs/RELATED.md). In short:
+
+- **Request delta coding is not new.** [Portway](https://github.com/rath/portway) (September 2026) is an earlier proxy pair that sends each agent request as a delta against an earlier one, also for slow and metered links. [Muka-AI-Trim](https://github.com/Attect/Muka-AI-Trim), [ai-proxy](https://github.com/wow-look-at-my/ai-proxy) and the [IRT draft](https://github.com/codexvn/irt-protocol) do the same. OpenAI's Responses API (WebSocket mode, `previous_response_id`) does it inside the provider, for apps written for that API.
+- **Resume is not new.** OpenAI background mode, [Peashoot](https://github.com/Chang-Chia-Chi/Peashoot), Ably AI Transport, Vercel `resumable-stream` and `streamhub` keep an answer alive while the reader is away.
 - Eloquent (arXiv 2401.12961) reduces stalls from packet loss in token streaming.
-- I found no project that codes agent requests as deltas, or that joins delta requests, a compact stream and resume in one drop-in proxy for metered links. This comes from a short search on 23 December 2026. Please tell me if you know one.
+- **What may be new:** the compact stream that learns the chunk shape, and the join of delta requests, a compact stream and resume in one drop-in proxy pair. I found no project that does either. This comes from a web and GitHub search on 23 December 2026, not from a proof. Please tell me if you know one.
+- Some earlier tools are ahead of thinwire: they rebuild requests byte for byte with a hash check, and they support the Anthropic and Responses formats.
 
 ## Limits of version 0.1.1
 
