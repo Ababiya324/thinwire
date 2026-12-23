@@ -127,6 +127,8 @@ GitHub runs `bench.real` on every push (workflow `real-provider`) and saves the 
 
 | Server | Version | Uplink | Downlink | Total |
 |---|---|---|---|---|
+| OpenRouter, `openai/gpt-4o-mini`, 10 turns | 0.3.0 | 24.1x less (183,904 B to 7,632 B) | 32.8x less (619,777 B to 18,880 B) | 30.3x less |
+| Ollama, `qwen2.5:0.5b`, 8 turns | 0.3.0 | 23.8x less (103,270 B to 4,330 B) | 32.8x less (329,055 B to 10,040 B) | 30.1x less |
 | Ollama, `qwen2.5:0.5b`, 8 turns | 0.2.0 | 23.3x less (103,220 B to 4,432 B) | 41.6x less (332,006 B to 7,982 B) | 35.1x less |
 | Ollama, `qwen2.5:0.5b`, 8 turns | 0.1.1 | 24.8x less (107,043 B to 4,315 B) | 31.1x less (375,227 B to 12,049 B) | 29.5x less |
 | OpenRouter, `openai/gpt-4o-mini`, 10 turns | 0.2.0 | 23.4x less (184,684 B to 7,887 B) | 33.7x less (627,478 B to 18,607 B) | 30.7x less |
