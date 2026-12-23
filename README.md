@@ -58,14 +58,17 @@ That is **38x** less waiting on the network. The fake provider answers in about 
 
 They count TCP payload bytes on a simulated link with a fake provider that uses the OpenAI stream format. They are not yet measured on a real cellular network.
 
-### Real provider (OpenRouter, `openai/gpt-4o-mini`, 10 turns, 23 December 2026)
+### Real model servers
 
-| Version | Uplink | Downlink | Total |
-|---|---|---|---|
-| 0.1.0, direct | 182,375 B | 622,640 B | 805,015 B |
-| 0.1.0, thinwire | 10,770 B (16.9x less) | 250,055 B (2.5x less) | 260,825 B (3.1x less) |
+GitHub runs `bench.real` on every push (workflow `real-provider`) and saves the output on the `bench-results` branch.
 
-The downlink result was poor. OpenRouter adds fields to every chunk, and version 0.1.0 recognised only the plain OpenAI chunk shape, so most chunks travelled as full JSON. Version 0.1.1 learns the chunk shape from the stream itself. The real provider numbers for 0.1.1 are not measured yet.
+| Server | Version | Uplink | Downlink | Total |
+|---|---|---|---|---|
+| Ollama, `qwen2.5:0.5b`, 8 turns | 0.1.1 | 24.8x less (107,043 B to 4,315 B) | 31.1x less (375,227 B to 12,049 B) | 29.5x less |
+| OpenRouter, `openai/gpt-4o-mini`, 10 turns | 0.1.0 | 16.9x less (182,375 B to 10,770 B) | 2.5x less (622,640 B to 250,055 B) | 3.1x less |
+
+- The Ollama server runs on the same GitHub machine as the test. It is a real model server with its own stream format, but not a provider reached over the internet.
+- The OpenRouter downlink result with 0.1.0 was poor. OpenRouter adds fields to every chunk, and 0.1.0 recognised only the plain OpenAI chunk shape. Version 0.1.1 learns the chunk shape from the stream itself. OpenRouter is not measured again yet. The workflow measures it on its own when the repository has a secret named `OPENROUTER_KEY`.
 
 To measure against a real provider on your own machine:
 
